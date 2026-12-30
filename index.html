@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Blood cell counter practical lab</title>
+<meta name="claude:search" content="A 3D study app for the blood cell counter (CBC haematology analyser). Rotate the machine, watch impedance and laser animations, practise the workflow and readings, take exam questions and review flashcards.">
+<style>
+:root{--bg:#eef3f4;--card:#fff;--ink:#14282f;--mut:#566c74;--line:#c9d8dc;--acc:#9d1c3b;--on:#fff;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1d23;--card:#172a32;--ink:#e6f0f2;--mut:#9bb3ba;--line:#2c454f;--acc:#f0718c;--on:#22060d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1d23;--card:#172a32;--ink:#e6f0f2;--mut:#9bb3ba;--line:#2c454f;--acc:#f0718c;--on:#22060d;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:12px}h1{font-size:1.4rem;margin:4px 0;color:var(--acc)}h2{font-size:1.1rem;margin:18px 0 6px}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+button.on{background:var(--acc);color:var(--on);border-color:var(--acc)}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.box{background:var(--card);border-left:4px solid var(--acc);border-radius:6px;padding:10px 12px;margin:8px 0}
+#view{height:330px;background:var(--card);border-radius:12px;touch-action:none;overflow:hidden}
+small{color:var(--mut)}details{border-bottom:1px solid var(--line);padding:8px 0}summary{font-weight:600}
+.flip{perspective:900px;margin:10px 0}.in{display:grid;transform-style:preserve-3d;transition:.5s}.in div{grid-area:1/1;backface-visibility:hidden;background:var(--card);border:2px solid var(--acc);border-radius:14px;padding:28px 16px;min-height:170px;text-align:center}.in div+div{transform:rotateY(180deg)}.flip.f .in{transform:rotateY(180deg)}
+</style></head><body><main>
+<div class="row" style="justify-content:space-between;align-items:center"><h1>Blood cell counter lab</h1><button id="theme">Light / dark</button></div>
+<div id="prog"></div>
+<nav class="row" id="nav"></nav>
+<div id="s3d"><div class="row" id="modes"></div><div id="view"></div><div class="row"><button id="zi">Zoom in</button><button id="zo">Zoom out</button><button id="rs">Reset</button></div><div class="row" id="parts"></div><div class="box" id="info" aria-live="polite"></div></div>
+<div id="page"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),mix=a=>a.map(x=>[Math.random(),x]).sort((p,q)=>p[0]-q[0]).map(x=>x[1]);
+let S={seen:[],best:{},box:{},flows:0,theme:""};
+try{Object.assign(S,JSON.parse(localStorage.getItem("bcc")||"{}"))}catch(e){}
+function save(){try{localStorage.setItem("bcc",JSON.stringify(S))}catch(e){}
+const k=Object.values(S.box).filter(v=>v>0).length,b=[];
+if(S.seen.length>=7)b.push("🔬 Parts explorer");if(S.flows)b.push("🧪 Workflow done");if(Object.values(S.best).some(v=>v>=80))b.push("🏅 Exam 80%+");if(k>=15)b.push("🃏 15 cards known");
+$("prog").innerHTML=`<small>Parts ${S.seen.length}/7, cards known ${k}. ${b.join(" ")}</small>`}
+function theme(){if(S.theme)document.documentElement.dataset.theme=S.theme}
+$("theme").onclick=()=>{const d=S.theme?S.theme=="dark":matchMedia("(prefers-color-scheme:dark)").matches;S.theme=d?"light":"dark";theme();save()};
+
+// name, function (added explanation), colour, size, position
+const P=[
+["LCD display","Shows the results and messages.",0x2f6fb0,[1,.9,.12],[.65,.75,.82]],
+["Control panel (data entry)","Keys to enter sample data and choose actions.",0x6b7d86,[1,.75,.12],[.65,-.15,.82]],
+["Door to reagents","Opens to reach reagents such as diluent and lyser.",0xb9c7cc,[.75,1.2,.1],[-.75,-.75,.82]],
+["Hydraulic parts (pumps)","Move sample and reagents through the tubes. Shown here on the side.",0xd08a2e,[.18,1.1,1],[1.42,-.5,0]],
+["Aspirate switch","Press it to start drawing the sample into the needle.",0x2e9c6a,[.14,.7,.14],[-.75,.3,.88]],
+["Aspirate needle","Draws the blood from the tube.",0x9d1c3b,[.07,.8,.07],[-.75,.55,1.15]],
+["ON/OFF switch","Turns the instrument on and off. Position differs between models.",0x222222,[.14,.35,.3],[1.42,.8,-.4]]];
+
+let ren,scene,cam,root,mode=0,rx=.15,ry=-.35,dist=6,meshes=[],anim=[];
+const mat=c=>new THREE.MeshLambertMaterial({color:c});
+function mesh(g,c,x,y,z){const m=new THREE.Mesh(g,mat(c));m.position.set(x,y,z);root.add(m);return m}
+const box=(s,p,c)=>mesh(new THREE.BoxGeometry(...s),c,...p),ball=(r,c)=>mesh(new THREE.SphereGeometry(r,16,12),c,0,0,0);
+const M=[["Machine","Drag to rotate, pinch to zoom, tap a part. This is a simplified teaching model."],
+["Impedance","Each cell passing the 80 µm ruby aperture changes the electrical impedance between the two electrodes and makes a pulse. Pulse number = cell count; pulse size = cell size. The yellow bar jumps at each pulse. Not to scale."],
+["Laser scatter","Diluted cells pass one by one through the flow cell. Laser light is reflected, diffracted or refracted according to cell type and size, and detectors read size, complexity and granularity."]];
+function build(m){mode=m;scene.remove(root);root=new THREE.Group();scene.add(root);meshes=[];anim=[];
+[...$("modes").children].forEach((b,i)=>b.className=i==m?"on":"");$("info").textContent=M[m][1];$("parts").style.display=m?"none":"flex";
+if(m==0){box([2.7,3,1.5],[0,0,0],0xe8eef0);box([.95,1.3,.04],[-.75,.3,.76],0x33464e);
+P.forEach((p,i)=>{const o=box(p[3],p[4],p[2]);o.userData.i=i;meshes.push(o)});
+const t=mesh(new THREE.CylinderGeometry(.13,.13,.7,16),0xb3122f,-.75,-.1,1.15);
+anim.push(s=>t.position.y=-.35+.3*Math.max(0,Math.sin(s*1.5)))}
+if(m==1){box([.15,1.1,.8],[0,.75,0],0x9d1c3b);box([.15,1.1,.8],[0,-.75,0],0x9d1c3b);box([.3,.5,.3],[-1.7,.9,0],0x222222);box([.3,.5,.3],[1.7,.9,0],0xd08a2e);
+const bar=box([.3,1,.3],[0,-1.8,0],0xe0b400);
+const cells=[0,1,2,3].map(i=>ball(i%2?.17:.11,0xd63a4f));
+anim.push(s=>{let h=.05;cells.forEach((c,i)=>{const x=((s*.8+i)%4)-2;c.position.set(x,Math.sin(i*9)*.5*Math.min(1,Math.abs(x)),0);if(Math.abs(x)<.2)h=i%2?1.2:.6});bar.scale.y=h})}
+if(m==2){const l=mesh(new THREE.CylinderGeometry(.3,.3,1.2,20),0x7c96a5,-1.9,0,0);l.rotation.z=Math.PI/2;
+box([.04,2.8,.04],[-.22,0,0],0x88bbcc);box([.04,2.8,.04],[.22,0,0],0x88bbcc);box([1.3,.04,.04],[-.65,0,0],0xff2020);
+const rays=[[2,0],[2,.8],[0,-.3,1.6]].map(e=>{const v=new THREE.Vector3(e[0],e[1],e[2]||0);const g=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),v]);const r=new THREE.Line(g,new THREE.LineBasicMaterial({color:0xff7a00}));root.add(r);box([.15,.5,.5],[v.x,v.y,v.z],0x4a7fa8);return r});
+const cells=[0,1,2].map(i=>ball(.14,0xd63a4f));
+anim.push(s=>{let hit=false;cells.forEach((c,i)=>{const y=1.5-((s+i)%3);c.position.y=y;if(Math.abs(y)<.18)hit=true});rays.forEach(r=>r.visible=hit)})}}
+function pick(i){const p=P[i];meshes.forEach((o,j)=>o.material.emissive.setHex(i==j?0x886600:0));
+$("info").innerHTML=`<b>${i+1}. ${p[0]}</b><br>${p[1]}<br><small>Name from lecture; explanation added.</small>`;if(!S.seen.includes(i))S.seen.push(i);save()}
+function init3d(){try{ren=new THREE.WebGLRenderer({antialias:true,alpha:true})}catch(e){$("view").textContent="3D is not available on this browser. Tap a part name below.";return}
+const v=$("view");v.appendChild(ren.domElement);scene=new THREE.Scene();cam=new THREE.PerspectiveCamera(40,1,.1,100);
+scene.add(new THREE.AmbientLight(0xffffff,.65));const d=new THREE.DirectionalLight(0xffffff,.55);d.position.set(3,4,5);scene.add(d);root=new THREE.Group();build(0);
+const pts=new Map();let moved=0,gap=0;const el=ren.domElement;
+el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);pts.set(e.pointerId,e);if(pts.size==1)moved=0;gap=0};
+el.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;pts.set(e.pointerId,e);const dx=e.clientX-o.clientX,dy=e.clientY-o.clientY;moved+=Math.abs(dx)+Math.abs(dy);
+if(pts.size==2){const[a,b]=[...pts.values()],g=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(gap)zoom(gap/g);gap=g}else{ry+=dx*.01;rx+=dy*.01}};
+el.onpointerup=e=>{pts.delete(e.pointerId);if(moved<8&&mode==0){const r=el.getBoundingClientRect(),c=new THREE.Raycaster();c.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);const h=c.intersectObjects(meshes)[0];if(h)pick(h.object.userData.i)}};
+el.onpointercancel=e=>pts.delete(e.pointerId);
+(function loop(t){requestAnimationFrame(loop);const w=v.clientWidth,h=v.clientHeight;if(!w)return;if(el.clientWidth!=w){ren.setPixelRatio(devicePixelRatio);ren.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+cam.position.z=dist*Math.max(1,1/cam.aspect);root.rotation.set(rx,ry,0);anim.forEach(f=>f((t||0)/1000));ren.render(scene,cam)})()}
+function zoom(k){dist=Math.min(11,Math.max(2.5,dist*k))}
+$("zi").onclick=()=>zoom(.85);$("zo").onclick=()=>zoom(1.18);$("rs").onclick=()=>{rx=.15;ry=-.35;dist=6;if(ren)build(mode)};
+M.forEach((m,i)=>{const b=document.createElement("button");b.textContent=m[0];b.onclick=()=>ren&&build(i);$("modes").appendChild(b)});
+P.forEach((p,i)=>{const b=document.createElement("button");b.textContent=p[0];b.onclick=()=>pick(i);$("parts").appendChild(b)});
+
+const L=[
+["What is it?","A blood cell counter is an advanced instrument used in haematology, the study of blood and its components. Haematology can also be done with a microscope or simple instruments such as a pipette. Counters may be 3-part or 5-part WBC differential."],
+["Why do we use it?","For the complete blood count (CBC), the most requested blood test in hospitals. It helps identify anaemia, thalassaemia, infection, blood cancer and, as the lecture says, ‘homeostasis’.<br><small>Added: ‘haemostasis’ (stopping bleeding) is probably meant. Ask your teacher.</small>"],
+["The system","Instrument, reagents (diluent شلكه‌ره‌وه and lyser شیكه‌ره‌وه) and controls.<br><small>Added: diluent dilutes the blood, lyser breaks cells open, controls are samples with known values that check accuracy.</small>"],
+["Tests in a CBC","Hemogram: RBC, WBC, haemoglobin (Hb), MCV, haematocrit (Hct), MCH, MCHC, platelets (PLT).<br>Differential: neutrophil, eosinophil, basophil, monocyte, lymphocyte.<br>Both together = CBC."],
+["Principle 1: electronic impedance","Blood is piped in by syringe or vacuum and passes through an 80 µm hole in ruby. Impedance between two electrodes changes, giving a signal according to cell number and size. The lecture diagram shows a vacuum of 6 inches Hg, an internal (+) and external (−) electrode, aperture tube and aperture bath.<br>Why ruby? Less dirt build-up, very accurate hole size, resists lysing reagent.<br><small>Added: the lecture writes ‘ruby diamond’, but ruby and diamond are different minerals.</small>"],
+["Principle 2: light scattering","Diluted blood passes through a capillary in a flow cell, crossing a focused laser beam. Cells reflect, diffract or refract light according to type and size."],
+["Haemoglobin measurement","A haemolysing reagent destroys the RBCs. Light of 540 nm passes through the WBC dilution and a photodetector measures it.<br><small>Added: more Hb absorbs more light.</small>"],
+["Reading results (added)","Compare each value with the reference range on the report. Ranges change with age, sex and lab.<br>MCV (fL) = Hct% × 10 ÷ RBC<br>MCH (pg) = Hb × 10 ÷ RBC<br>MCHC (g/dL) = Hb × 100 ÷ Hct%<br>(RBC in millions/µL, Hb in g/dL)"],
+["Common errors (added)","Clotted sample; poorly mixed tube; wrong patient label; blocked aperture; air bubbles or too little sample; expired or empty reagent; skipping controls."],
+["Safety and care (added)","Treat all blood as infectious. Wear gloves and a lab coat, keep fingers clear of the needle, clean spills with disinfectant and discard waste in biohazard containers. Do daily cleaning, controls and calibration as the manufacturer’s manual says."]];
+
+const F=["Check gloves, reagents and waste","Switch the instrument ON and let it finish its start-up check","Run the controls","Check patient label and mix the EDTA tube gently","Put the needle into the blood and press the aspirate switch","Remove the tube and wait for analysis","Review results and flags","Discard waste and clean"];
+
+// question, correct, wrong, wrong, level
+const Q=[
+["Which part draws up the blood?","Aspirate needle","Door to reagents","LCD display",0],
+["Which part do you use to type patient data?","Control panel","Hydraulic pumps","ON/OFF switch",0],
+["CBC means…","Complete blood count","Cell blood culture","Central blood centre",0],
+["Which is part of the differential?","Basophil","Platelet","Haematocrit",0],
+["Which reagents does the lecture name?","Diluent and lyser","Stain and oil","Acid and buffer",0],
+["Identify: an instrument that counts and sizes blood cells","Blood cell counter","Centrifuge","Incubator",0],
+["What moves liquids inside the analyser?","Hydraulic pumps","Control panel","LCD display",0],
+["Aperture size in the lecture?","80 µm","540 µm","8 mm",1],
+["Wavelength for Hb?","540 nm","80 nm","450 µm",1],
+["In impedance, a bigger cell gives…","A bigger pulse","A smaller pulse","No pulse",1],
+["Why is ruby used?","It resists lysing reagent","It conducts blood","It colours the cells",1],
+["Light scattering uses a…","Laser and flow cell","Ruby and two electrodes","Pipette and slide",1],
+["What happens before Hb is measured?","RBCs are destroyed","RBCs are stained blue","Platelets are cultured",1],
+["Fictional sample: Hb low and MCV low. This suggests…","Microcytic anaemia","Macrocytic anaemia","A normal result",2],
+["RBC 5.0, Hct 45%. MCV is…","90 fL","9 fL","225 fL",2],
+["Hb 15 g/dL, Hct 45%. MCHC is…","33.3 g/dL","3 g/dL","67.5 g/dL",2],
+["Fictional sample: WBC 18,000/µL with high neutrophils. This most suggests…","Possible infection; review and report","Anaemia","Low platelets",2],
+["The control result is out of range. You should…","Hold patient results and find the cause","Report patients as usual","Change the patient values",2],
+["Pulses stop and a clog warning appears. Likely problem?","Blocked aperture","Low screen brightness","Wrong laser colour name",2],
+["The tube has a clot. You should…","Reject it and request a new sample","Remove the clot and run it","Run it twice",2]];
+
+const C=[...P.map((p,i)=>["Part "+(i+1)+" does this: "+p[1],p[0],"Parts"]),
+["Two principles of operation?","Electronic impedance and light scattering","Principles"],["Aperture size and material?","80 µm, ruby","Principles"],["Three reasons for ruby?","Less dirt, accurate hole size, resists lysing reagent","Principles"],["What does laser light do at a cell?","Reflects, diffracts or refracts","Principles"],
+["Hb wavelength and detector?","540 nm, photodetector","Measurements"],["Name the 8 hemogram items","RBC, WBC, Hb, MCV, Hct, MCH, MCHC, PLT","Measurements"],["Name the 5 differential cells","Neutrophil, eosinophil, basophil, monocyte, lymphocyte","Measurements"],
+["Three parts of the counter system?","Instrument, reagents, controls","Functions"],["Why do a CBC?","Anaemia, thalassaemia, infection, blood cancer, haemostasis","Functions"],["First step after start-up?","Run the controls","Procedure"],["How is blood taken into the instrument?","By syringe or vacuum","Procedure"],["What can block the aperture?","Clots and dirt","Errors"],["How should you treat every blood sample?","As infectious","Safety"]];
+
+const T={
+Learn(){return L.map((l,i)=>`<details ${i?"":"open"}><summary>${l[0]}</summary><p>${l[1]}</p></details>`).join("")},
+Practice(){let todo=mix(F.map((_,i)=>i)),n=0;
+$("page").innerHTML=`<h2>Run a fictional sample</h2><small>Tap the steps in order. This general workflow is added; the needle-and-switch step follows the lab sheet picture. Follow your lab’s procedure.</small><div id="st"></div><ol id="done"></ol><div class="box" id="msg">What is first?</div><button id="again">Start again</button>
+<h2>Read a simulated CBC</h2><div class="box">WBC 7.0 ×10³/µL (4–11)<br>RBC 4.5 ×10⁶/µL (4.2–5.9)<br>Hb 9.0 g/dL (12–17)<br>Hct 30% (36–52)<br>PLT 250 ×10³/µL (150–450)<br><small>Teaching ranges only, not patient data.</small></div><p>Work out MCV (fL) and MCH (pg).</p><div class="row"><input id="a" size="6" inputmode="decimal" placeholder="MCV"><input id="b" size="6" inputmode="decimal" placeholder="MCH"><button id="chk">Check</button></div><div id="ans"></div>`;
+todo.forEach(i=>{const b=document.createElement("button");b.textContent=F[i];b.style.margin="3px";b.onclick=()=>{if(i!=n){$("msg").textContent="Not yet. Think about what must happen before this.";return}
+b.remove();$("done").innerHTML+=`<li>${F[i]}</li>`;n++;$("msg").textContent=n==F.length?"Workflow complete.":"Correct. Next?";if(n==F.length){S.flows++;save()}};$("st").appendChild(b)});
+$("again").onclick=()=>show("Practice");
+$("chk").onclick=()=>{const ok=Math.abs($("a").value-66.7)<.5&&Math.abs($("b").value-20)<.5;$("ans").innerHTML=`<div class="box">${ok?"Correct.":"Not quite."} MCV = 30×10÷4.5 = 66.7 fL; MCH = 9×10÷4.5 = 20 pg. Both are low, as is Hb: a microcytic, hypochromic picture, seen for example in iron deficiency or thalassaemia. More tests are needed.</div>`}},
+Exam(){$("page").innerHTML=`<p>Choose a level. Answers appear after you submit.</p><div class="row">${["Beginner","Intermediate","Advanced"].map((n,i)=>`<button data-l="${i}">${n} ${S.best[i]!=null?"(best "+S.best[i]+"%)":""}</button>`).join("")}</div><div id="qs"></div>`;
+$("page").querySelectorAll("[data-l]").forEach(b=>b.onclick=()=>{const l=+b.dataset.l,set=mix(Q.filter(q=>q[4]==l));
+$("qs").innerHTML=set.map((q,i)=>`<p><b>${i+1}. ${q[0]}</b></p>`+mix(q.slice(1,4)).map(o=>`<label style="display:block;padding:6px"><input type="radio" name="q${i}" value="${o}"> ${o}</label>`).join("")+`<div id="f${i}"></div>`).join("")+`<button id="sub" class="on">Submit answers</button><div class="box" id="sc"></div>`;
+$("sub").onclick=()=>{let n=0;set.forEach((q,i)=>{const c=document.querySelector(`[name=q${i}]:checked`),ok=c&&c.value==q[1];if(ok)n++;$("f"+i).textContent=ok?"✅ Correct":"❌ Answer: "+q[1]});const s=Math.round(n/set.length*100);S.best[l]=Math.max(s,S.best[l]||0);$("sc").textContent=`Score ${n}/${set.length} (${s}%)`;$("sub").disabled=true;save()}})},
+Cards(){$("page").innerHTML=`<div class="row"><select id="cat">${["All","Difficult",...new Set(C.map(c=>c[2]))].map(c=>`<option>${c}</option>`).join("")}</select><input id="find" placeholder="Search cards" size="12"><button id="mix">Shuffle</button></div><div id="deck"></div>`;
+let order=C.map((_,i)=>i),at=0;S.due=S.due||{};
+function draw(){const k=$("cat").value,f=$("find").value.toLowerCase(),now=Date.now();
+const d=order.filter(i=>{const c=C[i];return(k=="All"||(k=="Difficult"?S.box[i]===0:c[2]==k))&&(c[0]+c[1]).toLowerCase().includes(f)}).sort((a,b)=>(S.due[a]||0>now?1:0)-(S.due[b]||0>now?1:0));
+const due=d.filter(i=>!(S.due[i]>now)),list=due.length?due:d;
+if(!list.length){$("deck").innerHTML="<p>No cards here. Try another category or search.</p>";return}
+const i=list[at%list.length];$("deck").innerHTML=`<small>${due.length} due of ${d.length}. Tap to flip.</small><div class="flip" id="fl" tabindex="0"><div class="in"><div>${C[i][0]}</div><div><b>${C[i][1]}</b></div></div></div><div class="row"><button id="no">Don’t know it</button><button id="yes" class="on">Know it</button></div>`;
+$("fl").onclick=$("fl").onkeydown=()=>$("fl").classList.toggle("f");
+const mark=ok=>{S.box[i]=ok?Math.min(5,(S.box[i]||0)+1):0;S.due[i]=ok?Date.now()+[1,3,7,14,30][S.box[i]-1]*864e5:0;if(!ok)at++;save();draw()};
+$("yes").onclick=()=>mark(true);$("no").onclick=()=>mark(false)}
+$("cat").onchange=$("find").oninput=()=>{at=0;draw()};$("mix").onclick=()=>{order=mix(order);at=0;draw()};draw()}};
+function show(n){[...$("nav").children].forEach(b=>b.className=b.textContent==n?"on":"");$("s3d").style.display=n=="3D model"?"block":"none";$("page").innerHTML="";if(T[n]){const h=T[n]();if(h)$("page").innerHTML=h}}
+["3D model","Learn","Practice","Exam","Cards"].forEach(n=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>show(n);$("nav").appendChild(b)});
+theme();save();show("3D model");
+if(window.THREE)init3d();else $("view").textContent="The 3D library did not load. Check your internet and reload.";
+</script></body></html>
